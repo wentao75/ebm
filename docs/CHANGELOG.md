@@ -5,6 +5,43 @@
 
 ---
 
+## v1.19.7 · 修复「确认并下载」遇 TLS 抖动整批崩 + 假 FAIL 噪声
+**2026-12-17 20:40**
+
+### 用户报告
+「刚才我下载确认的新书，出现异常错误」。
+
+### 根因（已复现）
+- 18:17:52 管道进入 `download_books.py`（`library_files.txt` 被改写为证）；`[login] OK` 之后
+  第一个 `get_downlinks`（`POST /e/DownSys/GetDown/ajax.php`）抛
+  `ssl.SSLEOFError: EOF occurred in violation of protocol` → `urllib.error.URLError`
+- `dl_book()` 没有任何 try/except → 线程池异常冒出 → **整个脚本 exit 1**，15 本一本没下
+  （staging 空、manifest 未变）
+- EBM `runPipeline` 在 exit≠0 时仍返回 `ok:true` → 界面照样显示「完成」
+- 之后的 `move_to_icloud.py` 重放早上 5 条旧 manifest 的 OK 条目（staging 文件已移走）→ 5 行假 `FAIL 源文件不存在`
+- 进一步排查：curl 200×3、DNS 单 IP、login OK、`get_downlinks` 连打 15 次全 OK → **偶发 TLS EOF**，非账号/配置/封禁
+
+### 修复
+1. `yabook_watch/download_books.py`：新增 `get_downlinks_retry()` —— `URLError/SSLError/OSError/HTTPException`
+   重试 2 次（间隔 2s、5s），仍失败才抛
+2. `download_books.py`：`dl_book` 包 try/except —— 单本记 `status="异常"` + 一行「失败(异常)」，
+   **其它书继续下**；整批不再被一本掀翻
+3. `ebm/src/pipeline.ts`：`runPipeline` 返回 `ok: code === 0`；前端 toast 也认 `[result] 失败`
+4. `yabook_watch/move_to_icloud.py`：`find_archived()` —— 源文件不在 staging 但 iCloud 已有同名（或 `(n)`）同大小 →
+   记 `archived` 跳过，不再报 FAIL；真找不到仍报 FAIL
+
+### 验证
+| 项 | 结果 |
+|---|---|
+| 新增 `ebm/test/pipeline-exit.test.js` | **3/3** ✓（exit 3 → ok=false / 仍跑归档 / 锁释放 / 正常 exit → ok=true）|
+| 新增 `yabook_watch/test_download_resilience.py` | **5/5** ✓（SSL 重试成功 / 重试耗尽仍抛 / 单本异常隔离 / 旧 OK 已归档不报 FAIL / 真缺失仍 FAIL）|
+| 全量测试（本机 + macmini2018） | ebm **148/148** ✓ |
+| 真机重试 | 重启服务后 `--ids 24198` → **OK 11180661B [直链]** → `MOVED` 到 `商业&管理/《一本书讲透股权…》宋俊生 王亚龙.pdf` ✓ |
+| 状态 | 队列 **15 → 14**、书库 **1532 本** ✓ |
+| 假 FAIL | 再跑 `move_to_icloud.py` → `archived=1 failed=0`（不再刷 5 条 FAIL）✓ |
+
+---
+
 ## v1.19.6 · 推送查重 + 推送记录 + 设备文件管理（今天一次做完）
 **2026-11-27 20:05**
 

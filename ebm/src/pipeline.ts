@@ -87,7 +87,8 @@ export async function runPipeline(
       collect("\n[warn] 下载脚本非零退出，仍尝试归档已完成的文件…\n");
     }
     await runScript(MOVE_SCRIPT, [], collect);
-    return { ok: true, log };
+    // 下载脚本非零退出 = 整体失败：不能把 exit 1 报成「完成」
+    return { ok: code === 0, log };
   } finally {
     release();
   }

@@ -2337,8 +2337,8 @@ async function startPipeline(ids: number[]): Promise<void> {
     if (failLines.length) parts.push(`失败 ${failLines.length} 本`);
     const reason = failLines[0] ? failLines[0].split("->").pop()?.trim().slice(0, 40) : "";
     toast(`下载结束：${parts.join("，")}${reason ? `（${reason}）` : ""}${failLines.length ? "；失败的书仍在待下载队列，可稍后重试或等次日巡检" : ""}`);
-  } else if (full.includes("HTTP ") || full.includes("[error]")) {
-    toast("下载未成功启动，详见日志");
+  } else if (full.includes("HTTP ") || full.includes("[error]") || full.includes("[result] 失败")) {
+    toast("下载未成功，详见日志");
   }
   if (activeTab === "reco") void loadReco(); // 成功的书入库后立刻从队列消失
 }
