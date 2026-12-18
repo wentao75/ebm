@@ -531,16 +531,45 @@ app.get("/api/recommendations", async (c) => {
   }
 });
 
+/**
+ * 书库匹配键 = EBM 索引里的电子书 + 库里的压缩包（.zip/.rar/.7z）。
+ * 背景（2026-12-18）：管道会把网盘给的 .rar/.zip 放进书库（download_books 的 EXTS 含 zip/rar），
+ * 但 EBM 只索引电子书格式 → "已确认待下载"的「已在库」判定看不到压缩包 →
+ * 下载完成后仍卡在待下载列表。这里把压缩包也算进修书库匹配。
+ */
+async function libraryMatchKeys(): Promise<Array<{ rel: string; key: string; main: string }>> {
+  const out = index.entries.map((e) => {
+    const base = e.rel.split("/").pop() || e.rel;
+    return { rel: e.rel, key: normTitleKey(base), main: mainTitleKey(base) };
+  });
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4) return;
+    let ents: fs.Dirent[];
+    try {
+      ents = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const d of ents) {
+      if (d.name.startsWith(".")) continue;
+      const full = path.join(dir, d.name);
+      if (d.isDirectory()) await walk(full, depth + 1);
+      else if (/\.(zip|rar|7z)$/i.test(d.name)) {
+        out.push({ rel: path.relative(LIBRARY_ROOT, full), key: normTitleKey(d.name), main: mainTitleKey(d.name) });
+      }
+    }
+  };
+  await walk(LIBRARY_ROOT, 0);
+  return out;
+}
+
 // ---------- 待下载确认（清单来自管道 recommend.py，决策由它 apply 落盘）----------
 // 读取：先让管道 sync 重建清单（保留手写勾选），再解析成结构化条目
 app.get("/api/recommend/pending", async (c) => {
   try {
     // 默认纯读取；界面进入/刷新时带 ?sync=1 让管道重建清单（GET 本身不产生副作用）
     const wantSync = c.req.query("sync") === "1";
-    const libKeys = index.entries.map((e) => {
-      const base = e.rel.split("/").pop() || e.rel;
-      return { rel: e.rel, key: normTitleKey(base), main: mainTitleKey(base) };
-    });
+    const libKeys = await libraryMatchKeys();
     const [pending, queued] = await Promise.all([readPendingRecommend(wantSync, libKeys), readQueued(libKeys)]);
     return json(c, {
       ...pending,
@@ -558,10 +587,7 @@ app.get("/api/recommend/pending", async (c) => {
 app.post("/api/recommend/decide", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { approve?: unknown; reject?: unknown } | null;
   if (!body) return json(c, { error: '请求体须为 {"approve":[…],"reject":[…]}' }, 400);
-  const libKeys = index.entries.map((e) => {
-    const base = e.rel.split("/").pop() || e.rel;
-    return { rel: e.rel, key: normTitleKey(base), main: mainTitleKey(base) };
-  });
+  const libKeys = await libraryMatchKeys();
   const result = await decideRecommend(body.approve, body.reject, libKeys);
   if (result.ok) return json(c, result);
   const status = result.busy ? 409 : result.scriptMissing ? 502 : 400;
