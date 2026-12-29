@@ -856,15 +856,20 @@ app.post("/api/pipeline/download", async (c) => {
   if (ids.length > MAX_IDS_PER_RUN) return c.text(`单次最多 ${MAX_IDS_PER_RUN} 本`, 400);
 
   const encoder = new TextEncoder();
+  // 管道输出同时落盘（2026-12-29）：此前只流给浏览器，失败原因查不到
+  const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+  const pipelineLog = path.join(path.resolve(__dirname, "..", "logs"), `pipeline-${stamp}.log`);
   const stream = new ReadableStream({
     async start(controller) {
       const push = (s: string) => {
+        void fsp.appendFile(pipelineLog, s, "utf-8").catch(() => {});
         try {
           controller.enqueue(encoder.encode(s));
         } catch {
           /* 客户端断开 */
         }
       };
+      push(`# pipeline ${new Date().toISOString()} ids=${ids.join(",")} log=${path.basename(pipelineLog)}\n`);
       try {
         const result = await runPipeline(ids, push);
         push(`\n[result] ${result.ok ? "完成，书库将自动刷新" : "失败"}\n`);
